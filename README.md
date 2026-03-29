@@ -9,15 +9,17 @@ The point is small on purpose:
 - assert those facts with one matcher instead of repeating DOM-level checks
 
 ```ts
-await expect(todoPage).toHaveState({
-  itemCount: 2,
-  itemsLeftCount: 1,
-});
+import { expect as baseExpect } from '@playwright/test';
+import { extendExpect } from './src';
+
+const expect = extendExpect(baseExpect);
+
+await expect(todoPage).toHaveState({ itemCount: 2, itemsLeftCount: 1 });
 ```
 
 This repo currently contains:
 
-- `src/to-have-state/index.ts`: the standalone matcher
+- `src/to-have-state/toHaveState.ts`: the standalone matcher source
 - `src/to-have-state/tests/to-have-state.spec.ts`: runtime coverage
 - `src/to-have-state/tests/to-have-state.type-test.ts`: type coverage under `tsc`
-- `src/to-have-state/examples/todomvc.spec.ts`: a TodoMVC example against the public Playwright demo
+- `src/to-have-state/examples/todomvc.spec.ts`: a TodoMVC example showing how to extend Playwright `expect`

@@ -1,5 +1,7 @@
-import { type Locator, type Page, test } from '@playwright/test';
-import { expect } from '../toHaveState';
+import { expect as baseExpect, type Locator, type Page, test } from '@playwright/test';
+import { extendExpect } from '../toHaveState';
+
+const expect = extendExpect(baseExpect);
 
 class TodoItem {
   private checkbox: Locator;

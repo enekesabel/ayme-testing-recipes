@@ -27,13 +27,37 @@ export type StateOf<T> = T extends object ? {
     : never;
 } : never;
 
+export interface ToHaveStateMatcher<T> {
+  toHaveState(
+    expected: StateOf<NonNullable<T>>,
+    options?: ToHaveStateOptions,
+  ): Promise<void>;
+  not: ReturnType<typeof baseExpect<T>>['not'] & {
+    toHaveState(
+      expected: StateOf<NonNullable<T>>,
+      options?: ToHaveStateOptions,
+    ): Promise<void>;
+  };
+}
+
+interface ExpectCallSignature {
+  <T extends unknown[]>(actual: T): ReturnType<typeof baseExpect<T>>;
+  <T>(actual: T): ReturnType<typeof baseExpect<T>> & ToHaveStateMatcher<T>;
+}
+
+type BaseExpectStatics = Omit<typeof baseExpect, 'configure' | 'soft'>;
+
+export type ExtendedExpect = ExpectCallSignature & BaseExpectStatics & {
+  configure(configuration: Parameters<typeof baseExpect.configure>[0]): ExtendedExpect;
+  soft: ExtendedExpect;
+};
+export type ToHaveStateMatchers = typeof toHaveStateMatchers;
+
 declare const receiverBrand: unique symbol;
 
 interface StateReceiver {
   [receiverBrand]: unknown;
 }
-
-type QueryObject = Record<string, () => Promise<unknown>>;
 
 function isPredicate(value: unknown): value is Predicate<unknown> {
   return typeof value === 'function';
@@ -135,7 +159,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-export const expect = baseExpect.extend({
+export const toHaveStateMatchers = {
   async toHaveState(
     this: ExpectMatcherState,
     received: StateReceiver,
@@ -210,15 +234,8 @@ export const expect = baseExpect.extend({
       };
     }
   },
-});
+};
 
-declare global {
-  namespace PlaywrightTest {
-    interface Matchers<R, T = unknown> {
-      toHaveState(
-        expected: StateOf<NonNullable<T>>,
-        options?: ToHaveStateOptions,
-      ): Promise<void>;
-    }
-  }
+export function extendExpect(expect: typeof baseExpect): ExtendedExpect {
+  return expect.extend(toHaveStateMatchers) as unknown as ExtendedExpect;
 }

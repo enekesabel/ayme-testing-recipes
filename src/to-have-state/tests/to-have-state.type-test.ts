@@ -1,4 +1,7 @@
-import { expect } from '../toHaveState';
+import { expect as baseExpect } from '@playwright/test';
+import { extendExpect } from '../toHaveState';
+
+const expect = extendExpect(baseExpect);
 
 class TodoItem {
   async toggle(): Promise<void> {}

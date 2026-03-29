@@ -1,13 +1,9 @@
-export {
-  test,
-  type ExpectMatcherState,
-  type Locator,
-  type Page,
-} from '@playwright/test';
-
-export { expect } from './to-have-state/toHaveState';
+export { extendExpect, toHaveStateMatchers } from './to-have-state/toHaveState';
 export type {
   AsyncQueryKeys,
+  ExtendedExpect,
   StateOf,
+  ToHaveStateMatcher,
+  ToHaveStateMatchers,
   ToHaveStateOptions,
 } from './to-have-state/toHaveState';

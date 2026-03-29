@@ -1,5 +1,7 @@
-import { test } from '@playwright/test';
-import { expect } from '../toHaveState';
+import { expect as baseExpect, test } from '@playwright/test';
+import { extendExpect } from '../toHaveState';
+
+const expect = extendExpect(baseExpect);
 
 test.describe('toHaveState', () => {
   test('waits for a single async query to match', async () => {
