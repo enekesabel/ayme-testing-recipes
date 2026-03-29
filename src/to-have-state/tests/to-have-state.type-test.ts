@@ -42,8 +42,11 @@ async function validCases() {
   const page = new TodoPage();
 
   await expect(item).toHaveState({ text: 'Buy milk' });
+  await expect(item).toHaveState({ text: 'Buy milk' }, { timeout: 1_000 });
+  await expect(item).toHaveState({ text: 'Buy milk' }, { stableFor: 250 });
   await expect(item).toHaveState({ isChecked: (value: boolean) => value === false });
   await expect(page).toHaveState({ itemCount: (value: number) => value > 0 });
+  await expect(page).toHaveState({ itemCount: 2 }, { timeout: 1_000, stableFor: 250 });
   await expect(plainQueries).toHaveState({ isReady: true, itemCount: 2 });
 }
 
@@ -62,6 +65,12 @@ async function invalidCases() {
 
   // @ts-expect-error wrong predicate parameter type
   await expect(item).toHaveState({ isChecked: (value: string) => value.length > 0 });
+
+  // @ts-expect-error wrong timeout option type
+  await expect(item).toHaveState({ text: 'Buy milk' }, { timeout: '1000' });
+
+  // @ts-expect-error wrong stableFor option type
+  await expect(item).toHaveState({ text: 'Buy milk' }, { stableFor: '250' });
 
   // @ts-expect-error methods with params are not state queries
   await expect(page).toHaveState({ item: new TodoItem() });

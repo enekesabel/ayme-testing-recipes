@@ -64,10 +64,13 @@ test('plain Playwright objects plus one matcher read like intent', async ({ page
   await todoPage.addTodo('Buy milk');
   await todoPage.addTodo('Ship docs');
 
-  await expect(todoPage).toHaveState({
-    itemCount: 2,
-    itemsLeftCount: 2,
-  });
+  await expect(todoPage).toHaveState(
+    {
+      itemCount: 2,
+      itemsLeftCount: 2,
+    },
+    { timeout: 5_000, stableFor: 50 },
+  );
 
   const first = todoPage.item(0);
   const second = todoPage.item(1);
@@ -77,6 +80,6 @@ test('plain Playwright objects plus one matcher read like intent', async ({ page
 
   await first.toggle();
 
-  await expect(first).toHaveState({ text: 'Buy milk', isChecked: true });
-  await expect(todoPage).toHaveState({ itemsLeftCount: 1 });
+  await expect(first).toHaveState({ text: 'Buy milk', isChecked: true }, { stableFor: 50 });
+  await expect(todoPage).toHaveState({ itemsLeftCount: 1 }, { stableFor: 50 });
 });

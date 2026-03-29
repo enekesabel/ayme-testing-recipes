@@ -6,4 +6,8 @@ export {
 } from '@playwright/test';
 
 export { expect } from './to-have-state/toHaveState';
-export type { AsyncQueryKeys, StateOf } from './to-have-state/toHaveState';
+export type {
+  AsyncQueryKeys,
+  StateOf,
+  ToHaveStateOptions,
+} from './to-have-state/toHaveState';
