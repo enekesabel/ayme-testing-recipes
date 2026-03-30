@@ -20,9 +20,9 @@
 
 import type { Locator, Page } from '@playwright/test';
 
-import { test } from '../fixtures';
+import { test } from '@playwright/test';
 
-import { defineFlow } from './flow';
+import { defineFlow } from '../flow';
 
 // =============================================================================
 // POSITIVE TESTS — definition API
