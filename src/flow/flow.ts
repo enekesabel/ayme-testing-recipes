@@ -1,218 +1,295 @@
 import type { Page, TestType } from '@playwright/test';
 
-// ── Tree structure (runtime) ──
+// ── Context ──
 
-interface FlowNode {
-  name: string;
-  fn: (...args: any[]) => Promise<any>;
-  defaults?: Record<string, any>;
-  children: FlowNode[];
+export type FlowCtx<UI> = { page: Page; ui: UI };
+
+// ── Step definition (standalone, reusable) ──
+
+export interface StepDef<
+  InUI extends Record<string, any> = any,
+  OutUI extends Record<string, any> = any,
+  Params = void,
+> {
+  readonly __brand: 'StepDef';
+  readonly __inUI: InUI;
+  readonly __outUI: OutUI;
+  readonly __params: Params;
+  readonly name: string;
+  readonly fn: (ctx: FlowCtx<any>, params?: any) => Promise<any>;
+  readonly template?: Record<string, any>;
 }
 
-type StepEntry = {
-  name: string;
-  fn: (...args: any[]) => Promise<any>;
-  defaults?: Record<string, any>;
-};
+// ── Node descriptor (returned by use/step in composition callback) ──
 
-// ── Descriptor types (compile-time, phantom properties for inference) ──
-
-export interface StepDescriptor<R = unknown, Children = unknown, P = void> {
-  readonly __nodeType: 'step';
-  /** @internal */ readonly __R?: R;
-  /** @internal */ readonly __C?: Children;
-  /** @internal */ readonly __P?: P;
+export interface NodeDesc<
+  OutUI extends Record<string, any> = any,
+  Params = any,
+  Children extends Record<string, any> = {},
+> {
+  readonly __brand: 'NodeDesc';
+  readonly __outUI: OutUI;
+  readonly __params: Params;
+  readonly __children: Children;
+  readonly stepFn: (ctx: FlowCtx<any>, params?: any) => Promise<any>;
+  readonly defaults?: Record<string, any>;
+  readonly children: Record<string, NodeDesc>;
 }
 
-export type AnyDescriptor = StepDescriptor<any, any, any>;
+// ── Type helpers ──
 
-// ── Context shape ──
+type ExtractUI<R, Fallback> = R extends { ui: infer U extends Record<string, any> }
+  ? U
+  : Fallback;
 
-type FlowCtx<UI> = { page: Page; ui: UI };
+// ── Tree entry — a composition value can be a NodeDesc or a bare StepDef ──
 
-// ── Bound builder types (callable steps) ──
+export type TreeEntry = NodeDesc | StepDef;
 
-/**
- * A step function returned by dot-access on a node.
- * Calling it (with optional params) returns a CalledNode.
- */
-type StepCallable<R, Children, P, ParentUI> = (
-  ...args: [P] extends [void] ? [] : [Partial<P>] | []
-) => CalledNode<R, Children, ParentUI>;
+// ── Builder type derivation ──
 
-/**
- * The result of calling a step. It's PromiseLike (awaiting executes
- * the path up to this point) and has children accessible via dot.
- */
-type CalledNode<R, Children, ParentUI> = PromiseLike<
-  FlowCtx<[R] extends [{ ui: infer U }] ? U : ParentUI>
-> &
-  ([Children] extends [Record<string, AnyDescriptor>]
-    ? {
-        [K in keyof Children]: BoundBuilderCallable<
-          Children[K],
-          [R] extends [{ ui: infer U }] ? U : ParentUI
-        >;
-      }
-    : unknown);
+type StepCallable<OutUI, Params, Children extends Record<string, any>> = (
+  ...args: [Params] extends [void] ? [] : [Partial<Params>] | []
+) => PromiseLike<FlowCtx<OutUI>> & BuilderFromTree<Children>;
 
-type BoundBuilderCallable<D, ParentUI = unknown> =
-  D extends StepDescriptor<infer R, infer Children, infer P>
-    ? StepCallable<R, Children, P, ParentUI>
-    : never;
-
-export type BoundFlow<
-  UI,
-  T extends Record<string, AnyDescriptor>,
-> = {
-  [K in keyof T]: BoundBuilderCallable<T[K], UI>;
+type BuilderFromTree<T> = {
+  [K in keyof T]: T[K] extends NodeDesc<any, any, any>
+    ? StepCallable<T[K]['__outUI'], T[K]['__params'], T[K]['__children']>
+    : T[K] extends StepDef<any, any, any>
+      ? StepCallable<T[K]['__outUI'], T[K]['__params'], {}>
+      : never;
 };
 
-// ── Definition API (compile-time) ──
+// ── Composition context ──
 
-export interface FlowChildAPI<BaseUI, CurrentUI> {
-  /** Intermediate step with children. Must return `{ ui: ... }`. */
-  step<
-    NewUI extends Record<string, any>,
-    C extends Record<string, AnyDescriptor>,
-  >(
-    fn: (ctx: FlowCtx<CurrentUI>) => Promise<{ ui: NewUI }>,
-    children: (api: FlowChildAPI<BaseUI, NewUI>) => C,
-  ): StepDescriptor<{ ui: NewUI }, C>;
+export interface CompositionCtx<ParentUI extends Record<string, any>> {
+  use: UseFn<ParentUI>;
+  step: InlineStepFn<ParentUI>;
+}
 
-  /** Intermediate step with default parameters and children. */
-  step<
-    NewUI extends Record<string, any>,
-    P extends Record<string, any>,
-    C extends Record<string, AnyDescriptor>,
-  >(
+// ── use() — reference a standalone StepDef ──
+
+interface UseFn<ParentUI extends Record<string, any>> {
+  // Leaf, no params — validates ParentUI satisfies step's InUI
+  <S extends StepDef<any, any, void>>(
+    stepDef: ParentUI extends S['__inUI'] ? S : never,
+  ): NodeDesc<S['__outUI'], void, {}>;
+
+  // Node without params, with children
+  <S extends StepDef<any, any, void>, C extends Record<string, TreeEntry>>(
+    stepDef: ParentUI extends S['__inUI'] ? S : never,
+    children: (ctx: CompositionCtx<S['__outUI']>) => C,
+  ): NodeDesc<S['__outUI'], void, C>;
+
+  // Leaf with params + defaults
+  <S extends StepDef<any, any, Record<string, any>>>(
+    stepDef: ParentUI extends S['__inUI'] ? S : never,
+    defaults: S['__params'],
+  ): NodeDesc<S['__outUI'], S['__params'], {}>;
+
+  // Node with params + defaults + children
+  <S extends StepDef<any, any, Record<string, any>>, C extends Record<string, TreeEntry>>(
+    stepDef: ParentUI extends S['__inUI'] ? S : never,
+    defaults: S['__params'],
+    children: (ctx: CompositionCtx<S['__outUI']>) => C,
+  ): NodeDesc<S['__outUI'], S['__params'], C>;
+}
+
+// ── step() inline — define a step inline in the composition callback ──
+
+interface InlineStepFn<ParentUI extends Record<string, any>> {
+  // Leaf, no params
+  <R>(
+    fn: (ctx: FlowCtx<ParentUI>) => Promise<R>,
+  ): NodeDesc<ExtractUI<R, ParentUI>, void, {}>;
+
+  // Node without params, with children
+  <R, C extends Record<string, TreeEntry>>(
+    fn: (ctx: FlowCtx<ParentUI>) => Promise<R>,
+    children: (ctx: CompositionCtx<ExtractUI<R, ParentUI>>) => C,
+  ): NodeDesc<ExtractUI<R, ParentUI>, void, C>;
+
+  // Leaf with defaults + params
+  <R, P extends Record<string, any>>(
     defaults: P,
-    fn: (ctx: FlowCtx<CurrentUI>, params: P) => Promise<{ ui: NewUI }>,
-    children: (api: FlowChildAPI<BaseUI, NewUI>) => C,
-  ): StepDescriptor<{ ui: NewUI }, C, P>;
+    fn: (ctx: FlowCtx<ParentUI>, params: P) => Promise<R>,
+  ): NodeDesc<ExtractUI<R, ParentUI>, P, {}>;
 
-  /** Terminal step (no children). */
-  step(fn: (ctx: FlowCtx<CurrentUI>) => Promise<void>): StepDescriptor<void, void>;
-
-  /** Terminal step with default parameters. */
-  step<P extends Record<string, any>>(
+  // Node with defaults + params + children
+  <R, P extends Record<string, any>, C extends Record<string, TreeEntry>>(
     defaults: P,
-    fn: (ctx: FlowCtx<CurrentUI>, params: P) => Promise<void>,
-  ): StepDescriptor<void, void, P>;
+    fn: (ctx: FlowCtx<ParentUI>, params: P) => Promise<R>,
+    children: (ctx: CompositionCtx<ExtractUI<R, ParentUI>>) => C,
+  ): NodeDesc<ExtractUI<R, ParentUI>, P, C>;
 }
 
-// ── Public return type ──
+// ── Flow instance ──
 
-export type Flow<
-  UI extends Record<string, any>,
-  T extends Record<string, AnyDescriptor>,
-> = ((context: FlowCtx<UI>) => BoundFlow<UI, T>) & {
-  asTests(testFn: TestType<any, any>, factory: () => UI): void;
-};
-
-// ── Tree collection ──
-
-function assignNamesFromKeys(
-  target: FlowNode[],
-  startIndex: number,
-  result: Record<string, any>,
-) {
-  const keys = Object.keys(result);
-  for (let i = 0; i < keys.length && startIndex + i < target.length; i++) {
-    target[startIndex + i].name = keys[i];
-  }
+export interface FlowInstance<
+  RootUI extends Record<string, any>,
+  Tree extends Record<string, TreeEntry>,
+> {
+  asTests(testFn: TestType<any, any>, factory: () => RootUI): void;
+  (ctx: FlowCtx<RootUI>): BuilderFromTree<Tree>;
 }
 
-function collectTree(
-  builder: (api: FlowChildAPI<any, any>) => Record<string, any>,
-) {
-  const roots: FlowNode[] = [];
+// ── step() — standalone step creator (curried: step<UI>(name)(...)) ──
+// step<UI>(name)(fn)             — no params
+// step<UI>(name)(template, fn)   — with params (template carries the type)
 
-  function createChildAPI(target: FlowNode[]): FlowChildAPI<any, any> {
+export function step<UI extends Record<string, any>>(
+  name: string,
+): {
+  <R>(fn: (ctx: FlowCtx<UI>) => Promise<R>): StepDef<UI, ExtractUI<R, UI>, void>;
+  <R, P extends Record<string, any>>(
+    template: P,
+    fn: (ctx: FlowCtx<UI>, params: P) => Promise<R>,
+  ): StepDef<UI, ExtractUI<R, UI>, P>;
+} {
+  return ((...args: any[]) => {
+    const fn = typeof args[0] === 'function' ? args[0] : args[1];
+    const template = typeof args[0] === 'function' ? undefined : args[0];
+    return { __brand: 'StepDef' as const, name, fn, template };
+  }) as any;
+}
+
+// ── Composition context factory ──
+
+function createCompositionCtx(): CompositionCtx<any> {
+  const useFn = (
+    stepDef: StepDef,
+    defaultsOrChildren?: any,
+    maybeChildren?: any,
+  ): NodeDesc => {
+    let defaults: Record<string, any> | undefined;
+    let childrenFn: ((ctx: CompositionCtx<any>) => Record<string, NodeDesc>) | undefined;
+
+    if (typeof defaultsOrChildren === 'function') {
+      childrenFn = defaultsOrChildren;
+    } else if (defaultsOrChildren !== undefined) {
+      defaults = defaultsOrChildren;
+      childrenFn = maybeChildren;
+    }
+
+    const mergedDefaults =
+      stepDef.template || defaults
+        ? { ...(stepDef.template || {}), ...(defaults || {}) }
+        : undefined;
+    const children = childrenFn ? childrenFn(createCompositionCtx()) : {};
+
     return {
-      step(fnOrDefaults: any, childrenOrFn?: any, maybeChildren?: any): any {
-        let fn: any, defaults: any, children: any;
+      __brand: 'NodeDesc' as const,
+      stepFn: stepDef.fn,
+      defaults: mergedDefaults,
+      children,
+    } as any;
+  };
 
-        if (typeof fnOrDefaults === 'function') {
-          fn = fnOrDefaults;
-          if (typeof childrenOrFn === 'function') {
-            children = childrenOrFn;
-          }
-        } else {
-          defaults = fnOrDefaults;
-          fn = childrenOrFn;
-          if (typeof maybeChildren === 'function') {
-            children = maybeChildren;
-          }
-        }
+  const stepFn = (...args: any[]): NodeDesc => {
+    let fn: (ctx: FlowCtx<any>, params?: any) => Promise<any>;
+    let defaults: Record<string, any> | undefined;
+    let childrenFn: ((ctx: CompositionCtx<any>) => Record<string, NodeDesc>) | undefined;
 
-        const node: FlowNode = { name: '', fn, defaults, children: [] };
-        target.push(node);
+    if (typeof args[0] === 'function') {
+      fn = args[0];
+      if (typeof args[1] === 'function') {
+        childrenFn = args[1];
+      }
+    } else {
+      defaults = args[0];
+      fn = args[1];
+      if (typeof args[2] === 'function') {
+        childrenFn = args[2];
+      }
+    }
 
-        if (children) {
-          const childResult = children(createChildAPI(node.children));
-          assignNamesFromKeys(node.children, 0, childResult);
-        }
+    const children = childrenFn ? childrenFn(createCompositionCtx()) : {};
 
-        return { __nodeType: 'step' as const };
-      },
-    };
-  }
+    return {
+      __brand: 'NodeDesc' as const,
+      stepFn: fn!,
+      defaults,
+      children,
+    } as any;
+  };
 
-  const result = builder(createChildAPI(roots));
-  assignNamesFromKeys(roots, 0, result);
-
-  return roots;
+  return { use: useFn as UseFn<any>, step: stepFn as InlineStepFn<any> };
 }
 
-// ── Tree traversal ──
+// ── Tree normalization (convert bare StepDefs to NodeDescs) ──
 
-interface FlowPath {
+function normalizeEntry(entry: any): NodeDesc {
+  if (entry.__brand === 'StepDef') {
+    return {
+      __brand: 'NodeDesc' as const,
+      stepFn: entry.fn,
+      defaults: entry.template,
+      children: {},
+    } as any;
+  }
+  return entry;
+}
+
+function normalizeTree(raw: Record<string, any>): Record<string, NodeDesc> {
+  const result: Record<string, NodeDesc> = {};
+  for (const [key, entry] of Object.entries(raw)) {
+    const node = normalizeEntry(entry);
+    if (Object.keys(node.children).length > 0) {
+      (node as any).children = normalizeTree(node.children);
+    }
+    result[key] = node;
+  }
+  return result;
+}
+
+// ── Tree operations ──
+
+interface StepEntry {
+  name: string;
+  fn: (ctx: FlowCtx<any>, params?: any) => Promise<any>;
+  defaults?: Record<string, any>;
+}
+
+interface LeafPath {
   fullName: string;
   steps: StepEntry[];
 }
 
 function flattenToLeafPaths(
-  nodes: FlowNode[],
+  tree: Record<string, NodeDesc>,
   prefix: StepEntry[] = [],
-): FlowPath[] {
-  const paths: FlowPath[] = [];
+): LeafPath[] {
+  const paths: LeafPath[] = [];
 
-  for (const node of nodes) {
+  for (const [key, desc] of Object.entries(tree)) {
     const current: StepEntry[] = [
       ...prefix,
-      { name: node.name, fn: node.fn, defaults: node.defaults },
+      { name: key, fn: desc.stepFn, defaults: desc.defaults },
     ];
 
-    if (node.children.length === 0) {
+    const childKeys = Object.keys(desc.children);
+    if (childKeys.length === 0) {
       paths.push({
         fullName: current.map((s) => s.name).join('.'),
         steps: current,
       });
     } else {
-      paths.push(...flattenToLeafPaths(node.children, current));
+      paths.push(...flattenToLeafPaths(desc.children, current));
     }
   }
 
   return paths;
 }
 
-// ── Bound builder proxies (runtime) ──
-
-/**
- * Executes a sequence of steps, threading context through.
- * Each step gets `{ page, ui }`. If it returns `{ ui: newUi }`,
- * the ui is replaced for subsequent steps. `page` is always carried.
- */
 async function executeStepPath(
   path: StepEntry[],
   initialCtx: { page: Page; ui: Record<string, any> },
   testStep: (name: string, body: () => Promise<void>) => Promise<void>,
 ): Promise<{ page: Page; ui: Record<string, any> }> {
   let ctx = { ...initialCtx };
-  for (const step of path) {
-    await testStep(step.name, async () => {
-      const result = await step.fn(ctx, step.defaults || {});
+  for (const entry of path) {
+    await testStep(entry.name, async () => {
+      const result = await entry.fn(ctx, entry.defaults || {});
       if (result && typeof result === 'object' && 'ui' in result) {
         ctx = { page: ctx.page, ui: result.ui };
       }
@@ -221,13 +298,10 @@ async function executeStepPath(
   return ctx;
 }
 
-/**
- * Creates a "called node" proxy — the result of calling a step.
- * It's PromiseLike (await executes the path) and children are
- * accessible via dot (returning step callables).
- */
+// ── Proxy-based runtime builder ──
+
 function createCalledNodeProxy(
-  childNodes: FlowNode[],
+  children: Record<string, NodeDesc>,
   pathSoFar: StepEntry[],
   initialCtx: { page: Page; ui: Record<string, any> },
   testStep: (name: string, body: () => Promise<void>) => Promise<void>,
@@ -243,11 +317,12 @@ function createCalledNodeProxy(
         if (typeof prop === 'symbol') return undefined;
 
         const propStr = String(prop);
-        const childNode = childNodes.find((n) => n.name === propStr);
-        if (!childNode) return undefined;
+        const childDesc = children[propStr];
+        if (!childDesc) return undefined;
 
         return createStepCallableProxy(
-          childNode,
+          propStr,
+          childDesc,
           pathSoFar,
           initialCtx,
           testStep,
@@ -257,132 +332,101 @@ function createCalledNodeProxy(
   );
 }
 
-/**
- * Creates a step callable proxy — a function that, when called,
- * returns a CalledNode. Accepts optional params for override.
- */
 function createStepCallableProxy(
-  node: FlowNode,
+  name: string,
+  desc: NodeDesc,
   parentPath: StepEntry[],
   initialCtx: { page: Page; ui: Record<string, any> },
   testStep: (name: string, body: () => Promise<void>) => Promise<void>,
 ): any {
-  return new Proxy(
-    function () {},
-    {
-      apply(_, __, args) {
-        const params = (args[0] || undefined) as Record<string, any> | undefined;
-        const entry: StepEntry = {
-          name: node.name,
-          fn: node.fn,
-          defaults: params
-            ? { ...node.defaults, ...params }
-            : node.defaults,
-        };
-        return createCalledNodeProxy(
-          node.children,
-          [...parentPath, entry],
-          initialCtx,
-          testStep,
-        );
-      },
+  return new Proxy(function () {}, {
+    apply(_, __, args) {
+      const params = (args[0] || undefined) as Record<string, any> | undefined;
+      const entry: StepEntry = {
+        name,
+        fn: desc.stepFn,
+        defaults: params ? { ...desc.defaults, ...params } : desc.defaults,
+      };
+      return createCalledNodeProxy(
+        desc.children,
+        [...parentPath, entry],
+        initialCtx,
+        testStep,
+      );
     },
-  );
+  });
 }
 
-// ── Main entry point ──
+// ── defineFlow() — main entry point ──
 
 /**
- * Define a branching test flow.
- *
- * `defineFlow<UI>` where UI is the shape of the `ui` entry context.
- * Steps receive `{ page, ui }` and return `{ ui: NewShape }`.
- * `page` is always carried through.
- *
- * The returned flow is callable: `flow({ page, ui })` returns a
- * builder where each step is a callable function.
+ * Create a flow with standalone steps and nested composition.
  *
  * @example
  * ```ts
- * const partyFlow = defineFlow<{ userList: UserList }>(test, ({ step }) => ({
- *   openPartyModal: step(
- *     async ({ ui, page }) => {
- *       await ui.userList.addPartyButton.click();
- *       const modal = page.getByTestId('Components.PartyModal');
- *       return { ui: { ...ui, partyModal: { root: modal } } };
- *     },
- *     ({ step }) => ({
- *       closeModal: step(async ({ ui }) => { ... }),
- *     }),
- *   ),
+ * // Standalone steps
+ * const addTodo = step('addTodo', async ({ ui, page }: FlowCtx<{ todoApp: TodoAppBase }>) => {
+ *   await ui.todoApp.newTodoInput.fill('test');
+ *   return { ui: { todoApp: { ...ui.todoApp, items } } };
+ * });
+ *
+ * const toggleItem = step('toggleItem', async ({ ui }: FlowCtx<{ todoApp: TodoAppWithItems }>) => {
+ *   await ui.todoApp.items.first().getByRole('checkbox').click();
+ * });
+ *
+ * // Compose into a flow
+ * const todoFlow = defineFlow<{ todoApp: TodoAppBase }>(test)(({ use }) => ({
+ *   addTodo: use(addTodo, { text: 'Buy milk' }, ({ use }) => ({
+ *     toggleItem: use(toggleItem),
+ *   })),
  * }));
  *
- * // In a test:
- * const ctx = await partyFlow({ page, ui: { userList } })
- *   .openPartyModal()
- *   .selectBusiness()
- *   .addNewCompanyAndSave({ companyName: 'Acme' });
+ * // Generate tests:
+ * todoFlow.asTests(test, () => ui);
+ *
+ * // Typed builder:
+ * await todoFlow({ page, ui }).addTodo({ text: 'Custom' }).toggleItem();
  * ```
  */
-/**
- * Curried to allow explicit UI while inferring T from the builder:
- *   defineFlow<{ userList: UserList }>(test)(({ step }) => ({ ... }))
- */
-export function defineFlow<UI extends Record<string, any>>(
+export function defineFlow<RootUI extends Record<string, any>>(
   testFn: TestType<any, any>,
-) {
-  return <T extends Record<string, AnyDescriptor>>(
-    builder: (api: FlowChildAPI<UI, UI>) => T,
-  ): Flow<UI, T> => {
-    const roots = collectTree(
-      builder as (api: FlowChildAPI<any, any>) => Record<string, any>,
-    );
+): <T extends Record<string, TreeEntry>>(
+  compose: (ctx: CompositionCtx<RootUI>) => T,
+) => FlowInstance<RootUI, T> {
+  return <T extends Record<string, TreeEntry>>(
+    compose: (ctx: CompositionCtx<RootUI>) => T,
+  ): FlowInstance<RootUI, T> => {
+    const rawTree = compose(createCompositionCtx());
+    const tree = normalizeTree(rawTree);
 
     const testStep = (stepName: string, body: () => Promise<void>) =>
       testFn.step(stepName, body);
 
-    const flowFn = (context: FlowCtx<UI>): any => {
-      const initialCtx = {
-        page: context.page,
-        ui: context.ui as Record<string, any>,
-      };
-
-      return new Proxy(
-        {},
-        {
-          get(_, prop) {
-            if (typeof prop === 'symbol') return undefined;
-
-            const propStr = String(prop);
-            const rootNode = roots.find((n) => n.name === propStr);
-            if (!rootNode) return undefined;
-
-            return createStepCallableProxy(
-              rootNode,
-              [],
-              initialCtx,
-              testStep,
-            );
-          },
-        },
-      );
-    };
-
-    const flow = flowFn as Flow<UI, T>;
-
-    flow.asTests = (asTestFn: TestType<any, any>, factory: () => UI) => {
-      const leafPaths = flattenToLeafPaths(roots);
-
+    const asTests = (asTestFn: TestType<any, any>, factory: () => RootUI) => {
+      const leafPaths = flattenToLeafPaths(tree);
       for (const path of leafPaths) {
         asTestFn(path.fullName, async ({ page }: { page: Page }) => {
           const ui = factory();
-          const initialCtx = { page, ui: ui as Record<string, any> };
-          await executeStepPath(path.steps, initialCtx, testStep);
+          await executeStepPath(
+            path.steps,
+            { page, ui: ui as Record<string, any> },
+            testStep,
+          );
         });
       }
     };
 
-    return flow;
+    const callable = (ctx: FlowCtx<RootUI>): any => {
+      return createCalledNodeProxy(
+        tree,
+        [],
+        { page: ctx.page, ui: ctx.ui as Record<string, any> },
+        testStep,
+      );
+    };
+
+    callable.asTests = asTests;
+
+    return callable as any;
   };
 }
-

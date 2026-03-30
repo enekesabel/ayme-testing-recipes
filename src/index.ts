@@ -8,11 +8,5 @@ export type {
   ToHaveStateOptions,
 } from './to-have-state/toHaveState';
 
-export { defineFlow } from './flow/flow';
-export type {
-  AnyDescriptor,
-  BoundFlow,
-  Flow,
-  FlowChildAPI,
-  StepDescriptor,
-} from './flow/flow';
+export { defineFlow, step } from './flow/flow';
+export type { FlowCtx, FlowInstance, NodeDesc, StepDef } from './flow/flow';
